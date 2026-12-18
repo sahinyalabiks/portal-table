@@ -45,7 +45,9 @@
   #rot{position:fixed;inset:0;z-index:30;background:rgba(8,10,20,.92);display:none;align-items:center;justify-content:center;
     flex-direction:column;gap:10px;font-size:18px;text-align:center;padding:20px}
   #rot b{font-size:44px}
-  @media (orientation:portrait){ body:not(.ar) #rot{display:flex} }
+  @media (orientation:portrait){ body.m-city:not(.ar) #rot{display:flex} }
+  @media (orientation:landscape){ body.m-chess #rot{display:flex} }
+  body.m-chess #btnToAR{display:none}
 </style>
 </head>
 <body>
@@ -53,8 +55,9 @@
 
 <div id="menu">
   <h1>PORTAL TABLE</h1>
-  <p>Your phone is a window into a table-top city. Hold it in <b>landscape</b>. The table starts level with the ground, no calibration needed. Tilt to look around, pinch to zoom.</p>
-  <button class="btn primary" id="btnGyro">Start gyro portal</button>
+  <p>Your phone is a window into a table-top city. The table starts level with the ground, no calibration needed. Tilt to look around.</p>
+  <button class="btn primary" id="btnGyro">City table (landscape)</button>
+  <button class="btn primary" id="btnChess">Chess board (portrait)</button>
   <button class="btn" id="btnAR" disabled>Start move-around portal (WebXR)</button>
   <div id="arnote">Checking WebXR…</div>
 </div>
@@ -63,6 +66,7 @@
   <div class="row">
     <div id="stat">…</div>
     <div id="btns">
+      <button id="btnMenu">Menu</button>
       <button id="btnRecenter" class="gyro-only">Recenter</button>
       <button id="btnToAR" class="gyro-only" hidden>Move</button>
       <button id="btnExit" class="ar-only">Exit</button>
@@ -71,7 +75,7 @@
 </div>
 
 <div id="toast"></div>
-<div id="rot"><b>⟳</b>Rotate your phone to landscape</div>
+<div id="rot"><b>⟳</b><span id="rotText">Rotate your phone to landscape</span></div>
 
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>
 <script type="module">
@@ -247,6 +251,79 @@ if (tallest) { // antenna on the tallest tower
   a.castShadow = true; world.add(a, tip);
 }
 
+/* ---------- chess board scene (gyro only, portrait) ---------- */
+const CHESS_POS = new THREE.Vector3(0, -0.45, -0.95);
+const CHESS_FOV = 62;
+const SQ = 0.045;
+const chess = new THREE.Group(); chess.position.copy(CHESS_POS); chess.visible = false; scene.add(chess);
+const chessSun = new THREE.DirectionalLight(0xfff0d6, 2.4);
+chessSun.position.set(0.8, 1.6, 0.9); chessSun.castShadow = true; chessSun.visible = false;
+chessSun.shadow.mapSize.set(2048, 2048);
+Object.assign(chessSun.shadow.camera, { left: -0.5, right: 0.5, top: 0.5, bottom: -0.5, near: 0.3, far: 4 });
+chessSun.shadow.bias = -0.0003; chessSun.shadow.normalBias = 0.004;
+chess.add(chessSun, chessSun.target);
+{
+  const cWood = new THREE.MeshStandardMaterial({ color: 0x7a4b28, roughness: 0.7 });
+  const t = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.04, 0.8), cWood);
+  t.position.y = -0.02; t.castShadow = t.receiveShadow = true; chess.add(t);
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+    const l = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.71, 0.05), cWood);
+    l.position.set(sx * 0.36, -0.04 - 0.355, sz * 0.36); l.castShadow = true; chess.add(l);
+  }
+  const frame = new THREE.Mesh(new THREE.BoxGeometry(8 * SQ + 0.05, 0.02, 8 * SQ + 0.05), new THREE.MeshStandardMaterial({ color: 0x4a2c16, roughness: 0.5 }));
+  frame.position.y = 0.01; frame.castShadow = frame.receiveShadow = true; chess.add(frame);
+  const lightSq = new THREE.MeshStandardMaterial({ color: 0xead9b5, roughness: 0.55 });
+  const darkSq = new THREE.MeshStandardMaterial({ color: 0x8a5535, roughness: 0.55 });
+  const sqGeo = new THREE.BoxGeometry(SQ, 0.004, SQ);
+  for (let f = 0; f < 8; f++) for (let r = 0; r < 8; r++) {
+    const m = new THREE.Mesh(sqGeo, (f + r) % 2 === 0 ? darkSq : lightSq);
+    m.position.set((f - 3.5) * SQ, 0.022, (3.5 - r) * SQ); m.receiveShadow = true; chess.add(m);
+  }
+  const matW = new THREE.MeshStandardMaterial({ color: 0xf3ecdb, roughness: 0.3 });
+  const matB = new THREE.MeshStandardMaterial({ color: 0x2c2c33, roughness: 0.3 });
+  const lathe = pts => new THREE.LatheGeometry(pts.map(q => new THREE.Vector2(q[0] * SQ, q[1] * SQ)), 32);
+  const BASE = [[0, 0], [.36, 0], [.36, .08], [.30, .14]];
+  const horse = (() => {
+    const pts = [[-.26,.28],[.26,.28],[.28,.5],[.12,.78],[.38,.9],[.42,1.02],[.30,1.16],[.18,1.34],[.08,1.46],[0,1.30],[-.10,1.40],[-.14,1.22],[-.26,.8]];
+    const sh = new THREE.Shape(pts.map(q => new THREE.Vector2(q[0] * SQ, q[1] * SQ)));
+    const g = new THREE.ExtrudeGeometry(sh, { depth: .24 * SQ, bevelEnabled: true, bevelSize: .02 * SQ, bevelThickness: .02 * SQ, bevelSegments: 2 });
+    g.translate(0, 0, -.12 * SQ); return g;
+  })();
+  function makePiece(type, white) {
+    const m = white ? matW : matB, g = new THREE.Group();
+    const add = (geo, x = 0, y = 0, z = 0) => { const k = new THREE.Mesh(geo, m); k.position.set(x * SQ, y * SQ, z * SQ); k.castShadow = k.receiveShadow = true; g.add(k); return k; };
+    const ball = r => new THREE.SphereGeometry(r * SQ, 20, 14);
+    const box = (w, h, d) => new THREE.BoxGeometry(w * SQ, h * SQ, d * SQ);
+    switch (type) {
+      case 'P': add(lathe([...BASE, [.12,.32],[.10,.5],[.20,.54],[.10,.58],[0,.6]])); add(ball(.2), 0, .76, 0); break;
+      case 'R':
+        add(lathe([...BASE, [.22,.3],[.22,.85],[.32,.92],[.32,1.18],[0,1.18]]));
+        for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI * 2; add(box(.16, .16, .16), Math.cos(a) * .24, 1.26, Math.sin(a) * .24).rotation.y = -a; }
+        break;
+      case 'N':
+        add(lathe([...BASE, [.28,.2],[.28,.3],[0,.3]])); add(horse); break;
+      case 'B':
+        add(lathe([...BASE, [.14,.4],[.12,.8],[.24,.86],[.12,.92],[.20,1.0],[.22,1.2],[.14,1.5],[0,1.62]])); add(ball(.07), 0, 1.66, 0); break;
+      case 'Q':
+        add(lathe([...BASE, [.14,.4],[.12,1.0],[.26,1.08],[.14,1.16],[.26,1.4],[.31,1.62],[.24,1.66],[0,1.66]])); add(ball(.1), 0, 1.78, 0); break;
+      case 'K':
+        add(lathe([...BASE, [.14,.4],[.12,1.0],[.26,1.08],[.14,1.16],[.24,1.5],[.22,1.7],[0,1.7]]));
+        add(box(.08, .34, .08), 0, 1.87, 0); add(box(.24, .08, .08), 0, 1.93, 0); break;
+    }
+    return g;
+  }
+  const back = ['R', 'N', 'B', 'Q', 'K', 'B', 'N', 'R'];
+  for (let f = 0; f < 8; f++) {
+    for (const [white, backRank, pawnRank] of [[true, 0, 1], [false, 7, 6]]) {
+      const b = makePiece(back[f], white), p = makePiece('P', white);
+      b.position.set((f - 3.5) * SQ, 0.024, (3.5 - backRank) * SQ);
+      p.position.set((f - 3.5) * SQ, 0.024, (3.5 - pawnRank) * SQ);
+      if (back[f] === 'N') b.rotation.y = white ? Math.PI / 2 : -Math.PI / 2; // knights face the opponent
+      chess.add(b, p);
+    }
+  }
+}
+
 /* ---------- sizing ---------- */
 function resize() {
   renderer.setSize(window.innerWidth, window.innerHeight, false);
@@ -300,7 +377,7 @@ canvas.addEventListener('pointerdown', e => {
 canvas.addEventListener('pointermove', e => {
   const p = ptrs.get(e.pointerId); if (!p) return;
   const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY;
-  if (ptrs.size === 2) {
+  if (ptrs.size === 2 && mode === 'city') {
     fov = THREE.MathUtils.clamp(fov0 * pinch0 / pdist(), 18, 90);
     camera.fov = fov; camera.updateProjectionMatrix();
   } else if (dragMode) {
@@ -309,7 +386,7 @@ canvas.addEventListener('pointermove', e => {
 });
 const up = e => { ptrs.delete(e.pointerId); };
 canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up);
-canvas.addEventListener('wheel', e => { fov = THREE.MathUtils.clamp(fov * (e.deltaY > 0 ? 1.06 : 0.94), 18, 90); camera.fov = fov; camera.updateProjectionMatrix(); }, { passive: true });
+canvas.addEventListener('wheel', e => { if (mode !== 'city') return; fov = THREE.MathUtils.clamp(fov * (e.deltaY > 0 ? 1.06 : 0.94), 18, 90); camera.fov = fov; camera.updateProjectionMatrix(); }, { passive: true });
 
 /* ---------- WebXR (Android Chrome, ARCore) ---------- */
 let arOK = false;
@@ -345,7 +422,7 @@ function placeTable() { // tap in AR: put the table 1 m in front of you, same re
   world.rotation.y = Math.atan2(-d.x, -d.z);
   syncFloor();
 }
-function syncFloor() { floor.position.y = world.position.y + (FLOOR_Y - TABLE_POS.y); }
+function syncFloor() { if (mode !== 'city') return; floor.position.y = world.position.y + (FLOOR_Y - TABLE_POS.y); }
 renderer.xr.addEventListener('sessionstart', () => {
   document.body.classList.add('ar'); started = true;
   // Keep sky + floor ON: opaque 3D pixels fully cover the camera feed, so you only see the game world.
@@ -363,20 +440,43 @@ renderer.xr.addEventListener('sessionend', () => {
 for (const el of document.querySelectorAll('#btns button')) el.addEventListener('beforexrselect', e => e.preventDefault());
 
 /* ---------- UI ---------- */
-let started = false;
+let started = false, mode = 'city';
+function setMode(m) {
+  mode = m;
+  const chessOn = m === 'chess';
+  world.visible = !chessOn; sun.visible = !chessOn;
+  chess.visible = chessOn; chessSun.visible = chessOn;
+  document.body.classList.toggle('m-city', !chessOn);
+  document.body.classList.toggle('m-chess', chessOn);
+  $('rotText').textContent = chessOn ? 'Rotate your phone to portrait' : 'Rotate your phone to landscape';
+  fov = chessOn ? CHESS_FOV : DEFAULT_FOV; camera.fov = fov; camera.updateProjectionMatrix();
+  floor.position.y = chessOn ? CHESS_POS.y - 0.75 : FLOOR_Y;
+  dragYaw = 0; dragPitch = chessOn ? -0.5 : -0.3; needYaw = true;
+  try { const o = screen.orientation; if (o && o.lock) o.lock(chessOn ? 'portrait' : 'landscape').catch(() => {}); } catch (e) {}
+}
 function toast(msg) {
   const t = $('toast'); t.textContent = msg; t.classList.add('show');
   clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 3500);
 }
-async function startGyro() {
+async function startGyro(m) {
+  setMode(m);
   if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
     try { await DeviceOrientationEvent.requestPermission(); } catch (e) {}
   }
   ensureGyro(); needYaw = true; started = true;
   $('menu').hidden = true; $('hud').hidden = false;
-  setTimeout(() => { if (!sensorOK) { dragMode = true; toast('No motion sensor found: drag to look, scroll or pinch to zoom'); } }, 1500);
+  if (!dragMode) setTimeout(() => { if (!sensorOK) { dragMode = true; toast('No motion sensor found: drag to look, scroll or pinch to zoom'); } }, 1500);
 }
-$('btnGyro').onclick = startGyro;
+$('btnGyro').onclick = () => startGyro('city');
+$('btnChess').onclick = () => startGyro('chess');
+$('btnMenu').onclick = () => {
+  const s = renderer.xr.getSession(); if (s) s.end();
+  started = false; $('hud').hidden = true; $('menu').hidden = false;
+  document.body.classList.remove('m-city', 'm-chess');
+  mode = 'city'; world.visible = sun.visible = true; chess.visible = chessSun.visible = false;
+  fov = DEFAULT_FOV; camera.fov = fov; camera.updateProjectionMatrix(); floor.position.y = FLOOR_Y;
+  try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch (e) {}
+};
 $('btnAR').onclick = startAR;
 $('btnToAR').onclick = startAR;
 $('btnRecenter').onclick = () => { needYaw = true; dragYaw = 0; toast('Heading reset: table is in front of you'); };
@@ -394,7 +494,7 @@ renderer.setAnimationLoop(() => {
   if (now - last > 500) {
     fps = Math.round(frames * 1000 / (now - last)); frames = 0; last = now;
     const mode = renderer.xr.isPresenting ? 'AR' : (sensorOK ? 'GYRO' : (dragMode ? 'DRAG' : 'GYRO…'));
-    $('stat').textContent = `${mode} · ${fps} fps · zoom ${(DEFAULT_FOV / fov).toFixed(1)}×`;
+    $('stat').textContent = `${mode} · ${fps} fps · ${mode === 'city' ? 'zoom ' + (DEFAULT_FOV / fov).toFixed(1) + '×' : 'chess'}`;
   }
 });
 window.__portal = { camera, world, renderer, onOrient }; // for debugging
