@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Portal Table</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#161d30">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="icon" href="icon-192.png">
+<style>
+  [hidden]{display:none!important}
+  html,body{height:100%;margin:0;background:#0c0f18;overflow:hidden;touch-action:manipulation;overscroll-behavior:none;
+    -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#fff}
+  canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+
+  #menu{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;
+    background:radial-gradient(ellipse at 50% 30%,#26335a 0%,#0c0f18 75%);text-align:center;padding:16px;
+    padding-top:calc(16px + env(safe-area-inset-top));padding-bottom:calc(16px + env(safe-area-inset-bottom));z-index:10}
+  #menu h1{margin:0;font-size:clamp(22px,6vh,40px);letter-spacing:.18em;font-weight:800}
+  #menu p{margin:0;max-width:520px;font-size:clamp(12px,3.2vh,15px);line-height:1.45;color:#b6c2e0}
+  .btn{font:inherit;font-weight:700;border:0;border-radius:14px;padding:13px 22px;color:#fff;background:#2c3a66;
+    min-width:260px;font-size:16px;cursor:pointer}
+  .btn.primary{background:linear-gradient(135deg,#ff7a3d,#ff3d6e)}
+  .btn:disabled{opacity:.45}
+  #arnote{font-size:12px;color:#8a97ba;min-height:16px}
+
+  #hud{position:fixed;inset:0;pointer-events:none;z-index:5;
+    padding:calc(10px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left));
+    box-sizing:border-box}
+  #hud .row{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+  #stat{font-size:12px;line-height:1.4;background:rgba(10,14,28,.55);padding:6px 10px;border-radius:10px;font-variant-numeric:tabular-nums}
+  #btns{display:flex;gap:8px}
+  #btns button{pointer-events:auto;font:inherit;font-size:14px;font-weight:700;color:#fff;border:0;border-radius:12px;
+    padding:10px 14px;background:rgba(10,14,28,.65);min-height:40px}
+  body:not(.ar) .ar-only{display:none}
+  body.ar .gyro-only{display:none}
+  #toast{position:fixed;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));transform:translateX(-50%);
+    background:rgba(10,14,28,.8);padding:9px 16px;border-radius:12px;font-size:13px;opacity:0;transition:opacity .3s;z-index:20;pointer-events:none;text-align:center;max-width:80vw}
+  #toast.show{opacity:1}
+  #rot{position:fixed;inset:0;z-index:30;background:rgba(8,10,20,.92);display:none;align-items:center;justify-content:center;
+    flex-direction:column;gap:10px;font-size:18px;text-align:center;padding:20px}
+  #rot b{font-size:44px}
+  @media (orientation:portrait){ body:not(.ar) #rot{display:flex} }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="menu">
+  <h1>PORTAL TABLE</h1>
+  <p>Your phone is a window into a table-top city. Hold it in <b>landscape</b>. The table starts level with the ground, no calibration needed. Tilt to look around, pinch to zoom.</p>
+  <button class="btn primary" id="btnGyro">Start gyro portal</button>
+  <button class="btn" id="btnAR" disabled>Start AR portal (WebXR)</button>
+  <div id="arnote">Checking WebXR…</div>
+</div>
+
+<div id="hud" hidden>
+  <div class="row">
+    <div id="stat">…</div>
+    <div id="btns">
+      <button id="btnRecenter" class="gyro-only">Recenter</button>
+      <button id="btnToAR" class="gyro-only" hidden>AR</button>
+      <button id="btnExit" class="ar-only">Exit AR</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+<div id="rot"><b>⟳</b>Rotate your phone to landscape</div>
+
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>
+<script type="module">
+import * as THREE from 'three';
+
+const $ = id => document.getElementById(id);
+const rad = THREE.MathUtils.degToRad;
+
+/* ---------- renderer / scene ---------- */
+const canvas = $('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local');
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0xcfe6f5, 8, 40);
+const DEFAULT_FOV = 50;
+const camera = new THREE.PerspectiveCamera(DEFAULT_FOV, 1, 0.02, 200);
+
+// The table sits in front of the phone's starting pose (camera at origin looking down -Z),
+// table top 0.45 m below the phone and 1.0 m ahead. Gravity-aligned, so it starts level.
+const TABLE_POS = new THREE.Vector3(0, -0.45, -1.0);
+const FLOOR_Y = -1.2;   // table is 0.75 m tall
+
+/* sky + floor (gyro mode only; hidden in AR) */
+const sky = new THREE.Mesh(
+  new THREE.SphereGeometry(100, 32, 16),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, fog: false,
+    vertexShader: 'varying vec3 vP; void main(){ vP=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+    fragmentShader: `varying vec3 vP; void main(){
+      float h=normalize(vP).y;
+      vec3 top=vec3(.20,.40,.68), hor=vec3(.80,.90,.96), bot=vec3(.42,.52,.48);
+      vec3 c = h>0. ? mix(hor,top,pow(h,.55)) : mix(hor,bot,pow(-h,.35));
+      gl_FragColor=vec4(c,1.); }`
+  })
+);
+sky.renderOrder = -1; sky.frustumCulled = false;
+const floor = new THREE.Group();
+const floorDisc = new THREE.Mesh(new THREE.CircleGeometry(40, 48), new THREE.MeshStandardMaterial({ color: 0x78887a, roughness: 1 }));
+floorDisc.rotation.x = -Math.PI / 2; floorDisc.receiveShadow = true;
+const grid = new THREE.GridHelper(40, 80, 0x93a496, 0x879889); grid.position.y = 0.002;
+floor.add(floorDisc, grid); floor.position.y = FLOOR_Y;
+scene.add(sky, floor);
+
+/* lights + world group */
+scene.add(new THREE.HemisphereLight(0xffffff, 0x6a7788, 1.15));
+const world = new THREE.Group();
+world.position.copy(TABLE_POS);
+scene.add(world);
+const sun = new THREE.DirectionalLight(0xfff0d6, 2.4);
+sun.position.set(1.3, 2.2, 1.0);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -1.1, right: 1.1, top: 1.1, bottom: -1.1, near: 0.5, far: 6 });
+sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.01;
+world.add(sun, sun.target);
+
+/* ---------- build the table + city ---------- */
+let seed = 11;
+const rand = () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+  t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+
+const wood = new THREE.MeshStandardMaterial({ color: 0x8a5a31, roughness: 0.7 });
+const TW = 1.4, TD = 0.9;
+const top = new THREE.Mesh(new THREE.BoxGeometry(TW, 0.05, TD), wood);
+top.position.y = -0.025; top.castShadow = top.receiveShadow = true; world.add(top);
+for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+  const leg = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.70, 0.06), wood);
+  leg.position.set(sx * (TW / 2 - 0.06), -0.05 - 0.35, sz * (TD / 2 - 0.06));
+  leg.castShadow = true; world.add(leg);
+}
+
+// road mat with dashed lane lines
+const PITCH = 0.2, COLS = 6, ROWS = 4;
+{
+  const c = document.createElement('canvas'); c.width = 1300; c.height = 840;
+  const g = c.getContext('2d');
+  g.fillStyle = '#3a3d44'; g.fillRect(0, 0, c.width, c.height);
+  g.strokeStyle = '#e8c547'; g.lineWidth = 3; g.setLineDash([16, 14]);
+  for (let i = 0; i <= COLS; i++) { const x = (i * PITCH - 0.6 + 0.65) * 1000; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, c.height); g.stroke(); }
+  for (let j = 0; j <= ROWS; j++) { const y = (j * PITCH - 0.4 + 0.42) * 1000; g.beginPath(); g.moveTo(0, y); g.lineTo(c.width, y); g.stroke(); }
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+  const mat = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 0.84), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95 }));
+  mat.rotation.x = -Math.PI / 2; mat.position.y = 0.0008; mat.receiveShadow = true; world.add(mat);
+}
+
+// window texture (tinted per building by material colour)
+const winCanvas = document.createElement('canvas'); winCanvas.width = winCanvas.height = 64;
+{
+  const g = winCanvas.getContext('2d');
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, 64, 64);
+  g.fillStyle = '#5d7fa6'; g.fillRect(14, 12, 36, 38);
+  g.fillStyle = '#8fb2d6'; g.fillRect(14, 12, 36, 14);
+  g.fillStyle = '#d8dde6'; g.fillRect(14, 30, 36, 3);
+}
+const texCache = new Map();
+function winTex(rx, ry) {
+  rx = Math.max(1, Math.round(rx)); ry = Math.max(1, Math.round(ry));
+  const k = rx + 'x' + ry;
+  if (!texCache.has(k)) {
+    const t = new THREE.CanvasTexture(winCanvas);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+    texCache.set(k, t);
+  }
+  return texCache.get(k);
+}
+const PALETTE = [0xe8d9c5, 0xc9d6df, 0xf0b6a0, 0xb7d3c2, 0xd9c3e0, 0xf2e2a0, 0xa9bcd8, 0xe3a8a8];
+const blockMat = new THREE.MeshStandardMaterial({ color: 0xb4b6ae, roughness: 0.9 });
+const grassMat = new THREE.MeshStandardMaterial({ color: 0x6fae5a, roughness: 1 });
+const leafMat = new THREE.MeshStandardMaterial({ color: 0x3f8a3f, roughness: 0.9 });
+const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4a2b, roughness: 1 });
+const metal = new THREE.MeshStandardMaterial({ color: 0x9aa3ad, roughness: 0.4, metalness: 0.6 });
+const red = new THREE.MeshStandardMaterial({ color: 0xff3030, emissive: 0xff2020, emissiveIntensity: 0.8 });
+
+function addBuilding(cx, cz, tall) {
+  const w = 0.09 + rand() * 0.07, d = 0.09 + rand() * 0.07;
+  const h = tall ? 0.24 + rand() * 0.28 : 0.03 + rand() * 0.10;
+  const col = PALETTE[Math.floor(rand() * PALETTE.length)];
+  const roofMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(col).multiplyScalar(0.6), roughness: 0.9 });
+  const BASE = 0.004;
+  let mesh;
+  if (tall && rand() < 0.3) {
+    const r = Math.min(w, d) / 2;
+    const side = new THREE.MeshStandardMaterial({ color: col, map: winTex(2 * Math.PI * r / 0.05, h / 0.06), roughness: 0.6 });
+    mesh = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 24), [side, roofMat, roofMat]);
+  } else {
+    const mx = new THREE.MeshStandardMaterial({ color: col, map: winTex(d / 0.05, h / 0.06), roughness: 0.6 });
+    const mz = new THREE.MeshStandardMaterial({ color: col, map: winTex(w / 0.05, h / 0.06), roughness: 0.6 });
+    mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), [mx, mx, roofMat, roofMat, mz, mz]);
+  }
+  mesh.position.set(cx, BASE + h / 2, cz);
+  mesh.castShadow = mesh.receiveShadow = true;
+  world.add(mesh);
+  if (tall) { // rooftop unit
+    const u = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.02, 0.03), metal);
+    u.position.set(cx + 0.015, BASE + h + 0.01, cz - 0.01); u.castShadow = true; world.add(u);
+  }
+  return { h, cx, cz };
+}
+function addPark(cx, cz) {
+  const g = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.006, 0.17), grassMat);
+  g.position.set(cx, 0.003, cz); g.receiveShadow = true; world.add(g);
+  const n = 3 + Math.floor(rand() * 3);
+  for (let i = 0; i < n; i++) {
+    const tx = cx + (rand() - 0.5) * 0.13, tz = cz + (rand() - 0.5) * 0.13, s = 0.8 + rand() * 0.6;
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.005, 0.02 * s, 6), trunkMat);
+    trunk.position.set(tx, 0.006 + 0.01 * s, tz);
+    const leaf = new THREE.Mesh(new THREE.ConeGeometry(0.025 * s, 0.07 * s, 8), leafMat);
+    leaf.position.set(tx, 0.006 + 0.02 * s + 0.035 * s, tz);
+    leaf.castShadow = trunk.castShadow = true; world.add(trunk, leaf);
+  }
+}
+const FORCE_TALL = new Set(['1,1', '4,2', '3,0', '2,3']);
+let tallest = null;
+for (let i = 0; i < COLS; i++) for (let j = 0; j < ROWS; j++) {
+  const cx = (i - (COLS - 1) / 2) * PITCH, cz = (j - (ROWS - 1) / 2) * PITCH;
+  const key = i + ',' + j;
+  if (!FORCE_TALL.has(key) && rand() < 0.10) { addPark(cx, cz); continue; }
+  const plate = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.004, 0.17), blockMat);
+  plate.position.set(cx, 0.002, cz); plate.receiveShadow = true; world.add(plate);
+  const b = addBuilding(cx, cz, FORCE_TALL.has(key) || rand() < 0.2);
+  if (!tallest || b.h > tallest.h) tallest = b;
+}
+if (tallest) { // antenna on the tallest tower
+  const a = new THREE.Mesh(new THREE.CylinderGeometry(0.003, 0.003, 0.12, 6), metal);
+  a.position.set(tallest.cx, 0.004 + tallest.h + 0.06, tallest.cz);
+  const tip = new THREE.Mesh(new THREE.SphereGeometry(0.008, 10, 8), red);
+  tip.position.set(tallest.cx, 0.004 + tallest.h + 0.12, tallest.cz);
+  a.castShadow = true; world.add(a, tip);
+}
+
+/* ---------- sizing ---------- */
+function resize() {
+  renderer.setSize(window.innerWidth, window.innerHeight, false);
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resize); resize();
+
+/* ---------- gyro mode ---------- */
+const Y = new THREE.Vector3(0, 1, 0), ZEE = new THREE.Vector3(0, 0, 1);
+const Q_BACK = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5)); // camera looks out of the phone's back
+const devQ = new THREE.Quaternion(), tmpQ = new THREE.Quaternion(), yawQ = new THREE.Quaternion(), tmpE = new THREE.Euler();
+let yawOff = 0, needYaw = true, sensorOK = false, dragMode = false, listening = false;
+let dragYaw = 0, dragPitch = -0.3;
+
+const screenAngle = () => (screen.orientation && typeof screen.orientation.angle === 'number') ? screen.orientation.angle : (window.orientation || 0);
+
+function onOrient(e) {
+  if (e.beta == null || e.gamma == null) return;
+  sensorOK = true;
+  // beta/gamma come from gravity => horizon is level from the very first frame.
+  // alpha (compass/arbitrary) only decides heading, which we zero out on the first sample.
+  tmpE.set(rad(e.beta), rad(e.alpha || 0), -rad(e.gamma), 'YXZ');
+  devQ.setFromEuler(tmpE).multiply(Q_BACK).multiply(tmpQ.setFromAxisAngle(ZEE, -rad(screenAngle())));
+  if (needYaw) {
+    const f = new THREE.Vector3(0, 0, -1).applyQuaternion(devQ);
+    const u = new THREE.Vector3(0, 1, 0).applyQuaternion(devQ);
+    const d = Math.abs(f.y) < 0.85 ? f : (f.y < 0 ? u : u.negate()); // phone near-flat: use its "up" as heading
+    yawOff = Math.atan2(-d.x, -d.z);
+    needYaw = false;
+  }
+}
+function ensureGyro() {
+  if (!listening) { window.addEventListener('deviceorientation', onOrient, true); listening = true; }
+}
+function applyGyro() {
+  if (sensorOK) {
+    camera.quaternion.copy(yawQ.setFromAxisAngle(Y, -yawOff)).multiply(devQ);
+  } else {
+    camera.quaternion.setFromEuler(tmpE.set(dragPitch, dragYaw, 0, 'YXZ'));
+  }
+}
+
+/* pinch to zoom (gyro mode) + drag-to-look fallback for desktop */
+const ptrs = new Map(); let pinch0 = 0, fov0 = DEFAULT_FOV, fov = DEFAULT_FOV;
+const pdist = () => { const [a, b] = [...ptrs.values()]; return Math.hypot(a.x - b.x, a.y - b.y) || 1; };
+canvas.addEventListener('pointerdown', e => {
+  canvas.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (ptrs.size === 2) { pinch0 = pdist(); fov0 = fov; }
+});
+canvas.addEventListener('pointermove', e => {
+  const p = ptrs.get(e.pointerId); if (!p) return;
+  const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY;
+  if (ptrs.size === 2) {
+    fov = THREE.MathUtils.clamp(fov0 * pinch0 / pdist(), 18, 90);
+    camera.fov = fov; camera.updateProjectionMatrix();
+  } else if (dragMode) {
+    dragYaw -= dx * 0.005; dragPitch = THREE.MathUtils.clamp(dragPitch - dy * 0.005, -1.5, 1.5);
+  }
+});
+const up = e => { ptrs.delete(e.pointerId); };
+canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up);
+canvas.addEventListener('wheel', e => { fov = THREE.MathUtils.clamp(fov * (e.deltaY > 0 ? 1.06 : 0.94), 18, 90); camera.fov = fov; camera.updateProjectionMatrix(); }, { passive: true });
+
+/* ---------- WebXR (Android Chrome, ARCore) ---------- */
+let arOK = false;
+function checkAR() {
+  const note = $('arnote');
+  if (!navigator.xr) { note.textContent = 'WebXR not available in this browser (gyro mode still works).'; return; }
+  navigator.xr.isSessionSupported('immersive-ar').then(ok => {
+    arOK = ok;
+    $('btnAR').disabled = !ok; $('btnToAR').hidden = !ok;
+    note.textContent = ok ? 'WebXR AR available: move the phone closer to zoom in.' : 'AR not supported on this device (gyro mode still works).';
+  }).catch(() => { note.textContent = 'Could not query WebXR (gyro mode still works).'; });
+}
+checkAR();
+
+async function startAR() {
+  if (!arOK) return;
+  try {
+    $('menu').hidden = true; $('hud').hidden = false;
+    const session = await navigator.xr.requestSession('immersive-ar', {
+      requiredFeatures: ['local'], optionalFeatures: ['dom-overlay'], domOverlay: { root: $('hud') }
+    });
+    await renderer.xr.setSession(session);
+  } catch (err) {
+    toast('AR failed: ' + (err && err.message || err));
+    if (!started) { $('menu').hidden = false; $('hud').hidden = true; }
+  }
+}
+function placeTable() { // tap in AR: put the table 1 m in front of you, same relative height
+  const p = new THREE.Vector3(), d = new THREE.Vector3();
+  camera.getWorldPosition(p); camera.getWorldDirection(d); d.y = 0;
+  if (d.lengthSq() < 1e-4) return; d.normalize();
+  world.position.set(p.x + d.x * 1.0, p.y + TABLE_POS.y, p.z + d.z * 1.0);
+  world.rotation.y = Math.atan2(-d.x, -d.z);
+}
+renderer.xr.addEventListener('sessionstart', () => {
+  document.body.classList.add('ar'); started = true;
+  sky.visible = floor.visible = false; scene.fog = null;
+  world.position.copy(TABLE_POS); world.rotation.set(0, 0, 0);
+  const s = renderer.xr.getSession();
+  s.addEventListener('select', placeTable);
+  toast('Walk around the table. Tap the screen to re-place it.');
+});
+renderer.xr.addEventListener('sessionend', () => {
+  document.body.classList.remove('ar');
+  sky.visible = floor.visible = true; scene.fog = new THREE.Fog(0xcfe6f5, 8, 40);
+  world.position.copy(TABLE_POS); world.rotation.set(0, 0, 0);
+  camera.fov = fov; resize();
+  $('hud').hidden = false; $('menu').hidden = true; ensureGyro(); needYaw = true;
+});
+for (const el of document.querySelectorAll('#btns button')) el.addEventListener('beforexrselect', e => e.preventDefault());
+
+/* ---------- UI ---------- */
+let started = false;
+function toast(msg) {
+  const t = $('toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 3500);
+}
+async function startGyro() {
+  if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+    try { await DeviceOrientationEvent.requestPermission(); } catch (e) {}
+  }
+  ensureGyro(); needYaw = true; started = true;
+  $('menu').hidden = true; $('hud').hidden = false;
+  setTimeout(() => { if (!sensorOK) { dragMode = true; toast('No motion sensor found: drag to look, scroll or pinch to zoom'); } }, 1500);
+}
+$('btnGyro').onclick = startGyro;
+$('btnAR').onclick = startAR;
+$('btnToAR').onclick = startAR;
+$('btnRecenter').onclick = () => { needYaw = true; dragYaw = 0; toast('Heading reset: table is in front of you'); };
+$('btnExit').onclick = () => { const s = renderer.xr.getSession(); if (s) s.end(); };
+
+/* ---------- loop ---------- */
+let frames = 0, last = performance.now(), fps = 0;
+renderer.setAnimationLoop(() => {
+  if (started && !renderer.xr.isPresenting) applyGyro();
+  else if (!started) { camera.quaternion.setFromEuler(tmpE.set(-0.35, Math.sin(performance.now() / 4000) * 0.15, 0, 'YXZ')); } // idle sway behind the menu
+  renderer.render(scene, camera);
+  frames++;
+  const now = performance.now();
+  if (now - last > 500) {
+    fps = Math.round(frames * 1000 / (now - last)); frames = 0; last = now;
+    const mode = renderer.xr.isPresenting ? 'AR' : (sensorOK ? 'GYRO' : (dragMode ? 'DRAG' : 'GYRO…'));
+    $('stat').textContent = `${mode} · ${fps} fps · zoom ${(DEFAULT_FOV / fov).toFixed(1)}×`;
+  }
+});
+window.__portal = { camera, world, renderer, onOrient }; // for debugging
+</script>
+</body>
+</html>
