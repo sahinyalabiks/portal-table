@@ -58,6 +58,7 @@
   <p>Your phone is a window into a table-top city. The table starts level with the ground, no calibration needed. Tilt to look around.</p>
   <button class="btn primary" id="btnGyro">City table (landscape)</button>
   <button class="btn primary" id="btnChess">Chess board (portrait)</button>
+  <button class="btn primary" id="btnChess2">Chess board 2: calm view (portrait)</button>
   <button class="btn" id="btnAR" disabled>Start move-around portal (WebXR)</button>
   <div id="arnote">Checking WebXR…</div>
 </div>
@@ -359,7 +360,29 @@ function onOrient(e) {
 function ensureGyro() {
   if (!listening) { window.addEventListener('deviceorientation', onOrient, true); listening = true; }
 }
+/* calm mode (chess board 2): the board always faces you; tilt only nudges the view within tight limits.
+   Heavy low-pass smoothing + reduced gain so hand tremor is ignored. Roll is dropped, so the horizon stays level. */
+const CALM_BASE_PITCH = -0.44, YAW_LIM = 0.35, PITCH_LIM = 0.22, CALM_GAIN = 0.55;
+let calmYaw = 0, calmPitch = 0, pitch0 = 0, calmRef = true, lastCalm = performance.now();
+const calmV = new THREE.Vector3(), clampN = THREE.MathUtils.clamp;
+function applyCalm() {
+  const now = performance.now(), dt = Math.min(0.1, (now - lastCalm) / 1000); lastCalm = now;
+  let ty, tp;
+  if (sensorOK) {
+    tmpQ.copy(yawQ.setFromAxisAngle(Y, -yawOff)).multiply(devQ);
+    const f = calmV.set(0, 0, -1).applyQuaternion(tmpQ);
+    let yaw = Math.atan2(-f.x, -f.z); const pitch = Math.asin(clampN(f.y, -1, 1));
+    if (calmRef) { pitch0 = pitch; calmYaw = calmPitch = 0; calmRef = false; }
+    if (yaw > Math.PI) yaw -= 2 * Math.PI; else if (yaw < -Math.PI) yaw += 2 * Math.PI;
+    ty = clampN(yaw * CALM_GAIN, -YAW_LIM, YAW_LIM); tp = clampN((pitch - pitch0) * CALM_GAIN, -PITCH_LIM, PITCH_LIM);
+  } else { ty = clampN(dragYaw, -YAW_LIM, YAW_LIM); tp = clampN(dragPitch, -PITCH_LIM, PITCH_LIM); }
+  // speed-adaptive smoothing: tiny errors (hand shake) are filtered hard, deliberate moves still follow
+  const sm = (cur, t) => { const e = t - cur, k = 2.5 + 12 * clampN(Math.abs(e) / 0.15, 0, 1); return cur + e * (1 - Math.exp(-dt * k)); };
+  calmYaw = sm(calmYaw, ty); calmPitch = sm(calmPitch, tp);
+  camera.quaternion.setFromEuler(tmpE.set(CALM_BASE_PITCH + calmPitch, calmYaw, 0, 'YXZ'));
+}
 function applyGyro() {
+  if (mode === 'chess2') return applyCalm();
   if (sensorOK) {
     camera.quaternion.copy(yawQ.setFromAxisAngle(Y, -yawOff)).multiply(devQ);
   } else {
@@ -443,7 +466,7 @@ for (const el of document.querySelectorAll('#btns button')) el.addEventListener(
 let started = false, mode = 'city';
 function setMode(m) {
   mode = m;
-  const chessOn = m === 'chess';
+  const chessOn = m === 'chess' || m === 'chess2';
   world.visible = !chessOn; sun.visible = !chessOn;
   chess.visible = chessOn; chessSun.visible = chessOn;
   document.body.classList.toggle('m-city', !chessOn);
@@ -451,7 +474,7 @@ function setMode(m) {
   $('rotText').textContent = chessOn ? 'Rotate your phone to portrait' : 'Rotate your phone to landscape';
   fov = chessOn ? CHESS_FOV : DEFAULT_FOV; camera.fov = fov; camera.updateProjectionMatrix();
   floor.position.y = chessOn ? CHESS_POS.y - 0.75 : FLOOR_Y;
-  dragYaw = 0; dragPitch = chessOn ? -0.5 : -0.3; needYaw = true;
+  dragYaw = 0; dragPitch = m === 'chess2' ? 0 : (chessOn ? -0.5 : -0.3); needYaw = true; calmRef = true;
   try { const o = screen.orientation; if (o && o.lock) o.lock(chessOn ? 'portrait' : 'landscape').catch(() => {}); } catch (e) {}
 }
 function toast(msg) {
@@ -469,6 +492,7 @@ async function startGyro(m) {
 }
 $('btnGyro').onclick = () => startGyro('city');
 $('btnChess').onclick = () => startGyro('chess');
+$('btnChess2').onclick = () => startGyro('chess2');
 $('btnMenu').onclick = () => {
   const s = renderer.xr.getSession(); if (s) s.end();
   started = false; $('hud').hidden = true; $('menu').hidden = false;
@@ -479,7 +503,7 @@ $('btnMenu').onclick = () => {
 };
 $('btnAR').onclick = startAR;
 $('btnToAR').onclick = startAR;
-$('btnRecenter').onclick = () => { needYaw = true; dragYaw = 0; toast('Heading reset: table is in front of you'); };
+$('btnRecenter').onclick = () => { needYaw = true; calmRef = true; dragYaw = 0; toast('Heading reset: table is in front of you'); };
 $('btnExit').onclick = () => { const s = renderer.xr.getSession(); if (s) s.end(); };
 
 /* ---------- loop ---------- */
@@ -494,7 +518,7 @@ renderer.setAnimationLoop(() => {
   if (now - last > 500) {
     fps = Math.round(frames * 1000 / (now - last)); frames = 0; last = now;
     const mode = renderer.xr.isPresenting ? 'AR' : (sensorOK ? 'GYRO' : (dragMode ? 'DRAG' : 'GYRO…'));
-    $('stat').textContent = `${mode} · ${fps} fps · ${mode === 'city' ? 'zoom ' + (DEFAULT_FOV / fov).toFixed(1) + '×' : 'chess'}`;
+    $('stat').textContent = `${mode} · ${fps} fps · ${mode === 'city' ? 'zoom ' + (DEFAULT_FOV / fov).toFixed(1) + '×' : mode}`;
   }
 });
 window.__portal = { camera, world, renderer, onOrient }; // for debugging
