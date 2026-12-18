@@ -55,7 +55,7 @@
   <h1>PORTAL TABLE</h1>
   <p>Your phone is a window into a table-top city. Hold it in <b>landscape</b>. The table starts level with the ground, no calibration needed. Tilt to look around, pinch to zoom.</p>
   <button class="btn primary" id="btnGyro">Start gyro portal</button>
-  <button class="btn" id="btnAR" disabled>Start AR portal (WebXR)</button>
+  <button class="btn" id="btnAR" disabled>Start move-around portal (WebXR)</button>
   <div id="arnote">Checking WebXR…</div>
 </div>
 
@@ -64,8 +64,8 @@
     <div id="stat">…</div>
     <div id="btns">
       <button id="btnRecenter" class="gyro-only">Recenter</button>
-      <button id="btnToAR" class="gyro-only" hidden>AR</button>
-      <button id="btnExit" class="ar-only">Exit AR</button>
+      <button id="btnToAR" class="gyro-only" hidden>Move</button>
+      <button id="btnExit" class="ar-only">Exit</button>
     </div>
   </div>
 </div>
@@ -319,7 +319,7 @@ function checkAR() {
   navigator.xr.isSessionSupported('immersive-ar').then(ok => {
     arOK = ok;
     $('btnAR').disabled = !ok; $('btnToAR').hidden = !ok;
-    note.textContent = ok ? 'WebXR AR available: move the phone closer to zoom in.' : 'AR not supported on this device (gyro mode still works).';
+    note.textContent = ok ? 'WebXR available: physically move the phone closer to zoom in. No camera feed shown.' : 'Move-around mode not supported on this device (gyro mode still works).';
   }).catch(() => { note.textContent = 'Could not query WebXR (gyro mode still works).'; });
 }
 checkAR();
@@ -343,19 +343,20 @@ function placeTable() { // tap in AR: put the table 1 m in front of you, same re
   if (d.lengthSq() < 1e-4) return; d.normalize();
   world.position.set(p.x + d.x * 1.0, p.y + TABLE_POS.y, p.z + d.z * 1.0);
   world.rotation.y = Math.atan2(-d.x, -d.z);
+  syncFloor();
 }
+function syncFloor() { floor.position.y = world.position.y + (FLOOR_Y - TABLE_POS.y); }
 renderer.xr.addEventListener('sessionstart', () => {
   document.body.classList.add('ar'); started = true;
-  sky.visible = floor.visible = false; scene.fog = null;
-  world.position.copy(TABLE_POS); world.rotation.set(0, 0, 0);
+  // Keep sky + floor ON: opaque 3D pixels fully cover the camera feed, so you only see the game world.
+  world.position.copy(TABLE_POS); world.rotation.set(0, 0, 0); syncFloor();
   const s = renderer.xr.getSession();
   s.addEventListener('select', placeTable);
-  toast('Walk around the table. Tap the screen to re-place it.');
+  toast('Move the phone to fly around the world. Tap to re-place the table.');
 });
 renderer.xr.addEventListener('sessionend', () => {
   document.body.classList.remove('ar');
-  sky.visible = floor.visible = true; scene.fog = new THREE.Fog(0xcfe6f5, 8, 40);
-  world.position.copy(TABLE_POS); world.rotation.set(0, 0, 0);
+  world.position.copy(TABLE_POS); world.rotation.set(0, 0, 0); syncFloor();
   camera.fov = fov; resize();
   $('hud').hidden = false; $('menu').hidden = true; ensureGyro(); needYaw = true;
 });
@@ -386,6 +387,7 @@ let frames = 0, last = performance.now(), fps = 0;
 renderer.setAnimationLoop(() => {
   if (started && !renderer.xr.isPresenting) applyGyro();
   else if (!started) { camera.quaternion.setFromEuler(tmpE.set(-0.35, Math.sin(performance.now() / 4000) * 0.15, 0, 'YXZ')); } // idle sway behind the menu
+  sky.position.copy(camera.position); // sky follows the viewer so it never runs out when you walk
   renderer.render(scene, camera);
   frames++;
   const now = performance.now();
